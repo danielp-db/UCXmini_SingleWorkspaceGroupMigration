@@ -43,12 +43,16 @@ dbutils.widgets.dropdown(
 # Whether to delete backup after migration
 dbutils.widgets.dropdown("delete_backup", "no", ["yes", "no"], "Delete Backup Group")
 
+# Deep scan: recursively scan all workspace objects
+dbutils.widgets.dropdown("deep_scan", "no", ["yes", "no"], "Deep Scan Workspace")
+
 # COMMAND ----------
 
 GROUP_NAME = dbutils.widgets.get("group_name").strip()
 RENAMED_PREFIX = dbutils.widgets.get("renamed_prefix").strip()
 PERMISSION_MODE = dbutils.widgets.get("permission_mode")
 DELETE_BACKUP = dbutils.widgets.get("delete_backup") == "yes"
+DEEP_SCAN = dbutils.widgets.get("deep_scan") == "yes"
 TEMP_NAME = f"{RENAMED_PREFIX}{GROUP_NAME}"
 
 assert GROUP_NAME, "Please provide a group name in the widget above."
@@ -56,6 +60,7 @@ assert GROUP_NAME, "Please provide a group name in the widget above."
 print(f"Group to migrate:    {GROUP_NAME}")
 print(f"Temporary name:      {TEMP_NAME}")
 print(f"Permission mode:     {PERMISSION_MODE}")
+print(f"Deep scan:           {DEEP_SCAN}")
 print(f"Delete backup:       {DELETE_BACKUP}")
 
 # COMMAND ----------
@@ -150,7 +155,7 @@ if ws_group.external_id:
 
 # COMMAND ----------
 
-def crawl_permissions(group_name):
+def crawl_permissions(group_name, deep_scan=False):
     """Crawl all workspace objects for permissions belonging to the given group."""
     permissions_found = []
     objects_scanned = 0
@@ -207,20 +212,56 @@ def crawl_permissions(group_name):
     except Exception:
         pass
 
-    # Serving endpoints
+    # Serving endpoints (skip system/Foundation Model API endpoints)
     try:
         for ep in ws.serving_endpoints.list():
-            object_tasks["serving-endpoints"].append(ep.name)
+            if ep.creator == "System user":
+                continue
+            if ep.id:
+                object_tasks["serving-endpoints"].append(ep.id)
     except Exception:
         pass
 
-    # Workspace root directories
-    try:
-        for obj in ws.workspace.list("/", recursive=False):
-            if obj.object_type and obj.object_id:
-                object_tasks["directories"].append(str(obj.object_id))
-    except Exception:
-        pass
+    # Workspace objects (directories, notebooks, files, repos)
+    from databricks.sdk.service.workspace import ObjectType
+
+    ws_type_map = {
+        ObjectType.DIRECTORY: "directories",
+        ObjectType.NOTEBOOK: "notebooks",
+        ObjectType.FILE: "files",
+        ObjectType.REPO: "repos",
+    }
+
+    if deep_scan:
+        print("Deep-scanning workspace objects (this may take a while)...")
+        ws_count = 0
+
+        def _walk(path):
+            nonlocal ws_count
+            try:
+                for obj in ws.workspace.list(path, recursive=False):
+                    if not obj.object_id:
+                        continue
+                    perm_type = ws_type_map.get(obj.object_type)
+                    if perm_type:
+                        object_tasks[perm_type].append(str(obj.object_id))
+                        ws_count += 1
+                        if ws_count % 500 == 0:
+                            print(f"  ...scanned {ws_count} workspace objects so far")
+                    if obj.object_type in (ObjectType.DIRECTORY, ObjectType.REPO) and obj.path:
+                        _walk(obj.path)
+            except Exception:
+                pass
+
+        _walk("/")
+        print(f"Deep scan found {ws_count} workspace objects")
+    else:
+        try:
+            for obj in ws.workspace.list("/", recursive=False):
+                if obj.object_id and obj.object_type == ObjectType.DIRECTORY:
+                    object_tasks["directories"].append(str(obj.object_id))
+        except Exception:
+            pass
 
     total_objects = sum(len(v) for v in object_tasks.values())
     print(f"Scanning {total_objects} objects across {len(object_tasks)} types...")
@@ -228,7 +269,7 @@ def crawl_permissions(group_name):
     def scan_object(object_type, object_id):
         results = []
         try:
-            perms = ws.permissions.get(object_type=object_type, object_id=object_id)
+            perms = ws.permissions.get(object_type, object_id)
             if perms.access_control_list:
                 for acl in perms.access_control_list:
                     if acl.group_name == group_name:
@@ -263,7 +304,7 @@ def crawl_permissions(group_name):
 
 # Crawl permissions on the current name (might be temp if already renamed)
 scan_name = TEMP_NAME if already_renamed else GROUP_NAME
-permission_records, total_scanned = crawl_permissions(scan_name)
+permission_records, total_scanned = crawl_permissions(scan_name, deep_scan=DEEP_SCAN)
 print(f"\n[OK] Scanned {total_scanned} objects")
 print(f"[OK] Found {len(permission_records)} permissions")
 
@@ -481,8 +522,8 @@ else:
                 for r in records
             ]
             ws.permissions.update(
-                object_type=obj_type,
-                object_id=obj_id,
+                obj_type,
+                obj_id,
                 access_control_list=acl_requests,
             )
             applied += len(records)

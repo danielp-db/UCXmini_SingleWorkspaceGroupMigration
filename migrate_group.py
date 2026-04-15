@@ -110,6 +110,8 @@ def run_migration(config: MigrationConfig, dry_run: bool = False) -> None:
         ws_kwargs["token"] = config.token
     if config.profile:
         ws_kwargs["profile"] = config.profile
+    if config.auth_type:
+        ws_kwargs["auth_type"] = config.auth_type
 
     ws = WorkspaceClient(**ws_kwargs)
     group_mgr = GroupManager(ws, config)
@@ -121,6 +123,7 @@ def run_migration(config: MigrationConfig, dry_run: bool = False) -> None:
     print(f"  Workspace: {ws.config.host}")
     print(f"  Temp prefix: '{config.renamed_group_prefix}'")
     print(f"  Permission API: {'modern' if config.use_permission_migration_api else 'legacy'}")
+    print(f"  Deep scan: {config.deep_scan}")
     print(f"  Delete backup: {config.delete_backup_group}")
     print(f"  Mode: {'DRY RUN' if dry_run else 'LIVE'}")
 
@@ -301,6 +304,7 @@ Examples:
   %(prog)s --group "data-engineers" --legacy-permissions
   %(prog)s --group "data-engineers" --dry-run
   %(prog)s --group "data-engineers" --profile my-workspace
+  %(prog)s --group "data-engineers" --profile my-workspace --auth-type databricks-cli
         """,
     )
     parser.add_argument(
@@ -324,6 +328,11 @@ Examples:
         help="Use legacy permission crawl & apply instead of the modern migration API",
     )
     parser.add_argument(
+        "--deep-scan",
+        action="store_true",
+        help="Recursively scan all workspace objects (notebooks, dirs, files, repos) for permissions",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Only snapshot and crawl permissions; don't make changes",
@@ -339,6 +348,10 @@ Examples:
     parser.add_argument(
         "--profile",
         help="Databricks CLI profile name from ~/.databrickscfg",
+    )
+    parser.add_argument(
+        "--auth-type",
+        help="Auth type to use (e.g., 'databricks-cli', 'pat', 'oauth-m2m')",
     )
     parser.add_argument(
         "--verbose", "-v",
@@ -371,6 +384,8 @@ def main() -> None:
         host=args.host,
         token=args.token,
         profile=args.profile,
+        auth_type=args.auth_type,
+        deep_scan=args.deep_scan,
     )
 
     try:

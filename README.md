@@ -55,11 +55,17 @@ python migrate_group.py --group "data-engineers" --delete-backup
 # Use legacy permission mode (manual crawl & apply instead of migration API)
 python migrate_group.py --group "data-engineers" --legacy-permissions
 
+# Deep scan — recursively scan all workspace objects for permissions
+python migrate_group.py --group "data-engineers" --deep-scan
+
 # Dry run — read-only, no changes
 python migrate_group.py --group "data-engineers" --dry-run
 
 # Specify a Databricks CLI profile
 python migrate_group.py --group "data-engineers" --profile my-workspace
+
+# Use databricks-cli auth with a profile
+python migrate_group.py --group "data-engineers" --profile my-workspace --auth-type databricks-cli
 
 # Custom rename prefix
 python migrate_group.py --group "data-engineers" --prefix "ucx-renamed-"
@@ -77,6 +83,7 @@ Import `migrate_group_notebook.py` into your Databricks workspace. It provides i
 | `group_name` | Name of the workspace group to migrate |
 | `renamed_prefix` | Prefix for the temp group (default: `db-temp-`) |
 | `permission_mode` | `modern_api` (recommended) or `legacy_crawl` |
+| `deep_scan` | Recursively scan all workspace objects for permissions |
 | `delete_backup` | Whether to delete the backup group after migration |
 
 Run cells sequentially. Each phase is a separate cell so you can inspect results before proceeding.
@@ -87,8 +94,11 @@ The tool uses the standard Databricks SDK authentication chain. Any of these wil
 
 1. **Environment variables**: `DATABRICKS_HOST` + `DATABRICKS_TOKEN`
 2. **CLI profile**: `--profile <name>` (reads `~/.databrickscfg`)
-3. **Azure/GCP/AWS** managed identity or OAuth (auto-detected by the SDK)
-4. **Explicit flags**: `--host` and `--token`
+3. **CLI profile + auth type override**: `--profile <name> --auth-type databricks-cli` (forces the SDK to use Databricks CLI auth for that profile)
+4. **Azure/GCP/AWS** managed identity or OAuth (auto-detected by the SDK)
+5. **Explicit flags**: `--host` and `--token`
+
+The `--auth-type` flag accepts any auth type supported by the SDK: `databricks-cli`, `pat`, `oauth-m2m`, `azure-cli`, etc.
 
 ## Project Structure
 
@@ -112,13 +122,32 @@ Uses the Databricks `/api/2.0/permissionmigration` endpoint, which copies permis
 
 Manually crawls and re-applies permissions across these object types:
 
-- Clusters, cluster policies, instance pools
-- SQL warehouses
-- Jobs, pipelines (DLT)
-- MLflow experiments, registered models
-- Serving endpoints
-- Workspace directories, notebooks
-- Secret scopes (handled separately in both modes)
+| Category | Object types |
+|---|---|
+| Compute | Clusters, cluster policies, instance pools |
+| SQL | SQL warehouses |
+| Workflows | Jobs, pipelines (DLT) |
+| ML | MLflow experiments, registered models, serving endpoints (user-created only; system/Foundation Model API endpoints are skipped) |
+| Workspace | Directories, notebooks, files, repos (notebooks/files/repos require `--deep-scan`) |
+| Security | Secret scopes (handled separately in both modes) |
+
+### Workspace Object Scanning
+
+By default, only **top-level directories** under `/` are scanned. Since directory permissions cascade to children, this catches inherited permissions. However, permissions set directly on individual notebooks, files, or subdirectories deeper in the tree will be missed.
+
+Use `--deep-scan` to recursively walk the entire workspace tree and check permissions on every object:
+
+```bash
+python migrate_group.py --group "data-engineers" --deep-scan
+```
+
+Deep scan covers these additional object types:
+- **Notebooks** — individual notebook-level permissions
+- **Files** — file-level permissions
+- **Repos** — repo-level permissions
+- **Nested directories** — permissions set on subdirectories that differ from their parent
+
+Progress is logged every 500 objects. This can be slow on large workspaces with thousands of objects.
 
 ### Secret Scopes
 
@@ -165,8 +194,9 @@ Unlike UCX which operates on all groups (or a filtered set), this tool targets e
 | `Account-level group not found` | Account group doesn't exist yet | Create it via Account Console or SCIM |
 | `No metastore attached` | Workspace missing UC metastore | Attach via Account Console or `databricks unity-catalog metastores assign` |
 | `Rename not confirmed within 90s` | API eventual consistency delay | Re-run the command — it will resume |
-| Low permission coverage in validation | Some permissions need manual review | Check `--verbose` output for specific failures |
+| Low permission coverage in validation | Some permissions need manual review | Check `--verbose` output for specific failures; try `--deep-scan` for workspace objects |
 | `Group not found` after interruption | Group was renamed but migration didn't finish | Re-run the same command — it detects the temp group |
+| `not a valid Inference Endpoint ID` | System/FMAPI endpoints don't support permissions | These are automatically skipped — no action needed |
 
 ## References
 

@@ -30,6 +30,10 @@ class MigrationConfig:
     # Databricks profile name from ~/.databrickscfg
     profile: str | None = None
 
+    # Explicit auth type (e.g., "databricks-cli", "pat", "oauth-m2m")
+    # When set, overrides the SDK's auto-detection for this profile/host
+    auth_type: str | None = None
+
     # Rate limiting
     rename_max_requests_per_minute: int = 10
     reflect_max_requests_per_call: int = 5
@@ -43,6 +47,10 @@ class MigrationConfig:
 
     # Permission migration batch size (for the modern API)
     permission_batch_size: int = 1000
+
+    # Deep scan: recursively scan all workspace objects (notebooks, dirs, files, repos)
+    # When False (default), only scans top-level directories
+    deep_scan: bool = False
 
     @property
     def temporary_name(self) -> str:

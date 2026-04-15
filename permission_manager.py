@@ -212,8 +212,8 @@ class PermissionManager:
                     )
 
                 self._ws.permissions.update(
-                    object_type=object_type,
-                    object_id=object_id,
+                    object_type,
+                    object_id,
                     access_control_list=acl_requests,
                 )
                 applied += len(records)
@@ -422,24 +422,77 @@ class PermissionManager:
         except Exception as e:
             logger.debug("Cannot list registered models: %s", e)
 
-        # Serving Endpoints
+        # Serving Endpoints (skip system/Foundation Model API endpoints)
         try:
             for ep in self._ws.serving_endpoints.list():
-                tasks["serving-endpoints"].append(ep.name)
+                if ep.creator == "System user":
+                    continue
+                if ep.id:
+                    tasks["serving-endpoints"].append(ep.id)
         except Exception as e:
             logger.debug("Cannot list serving endpoints: %s", e)
 
-        # Workspace directories and notebooks (top-level)
-        try:
-            for obj in self._ws.workspace.list("/", recursive=False):
-                if obj.object_type and obj.object_id:
-                    tasks["directories"].append(str(obj.object_id))
-        except Exception as e:
-            logger.debug("Cannot list workspace root: %s", e)
+        # Workspace objects (directories, notebooks, files, repos)
+        self._collect_workspace_objects(tasks)
 
         total = sum(len(v) for v in tasks.values())
         logger.info("Collected %d objects across %d types to scan", total, len(tasks))
         return tasks
+
+    # Map workspace ObjectType -> permissions API object type
+    _WORKSPACE_TYPE_MAP: dict[str, str] = {}  # populated at class level below
+
+    def _collect_workspace_objects(self, tasks: dict[str, list[str]]) -> None:
+        """Collect workspace objects (directories, notebooks, files, repos).
+
+        In deep-scan mode, recursively walks the entire workspace tree.
+        Otherwise, only scans top-level directories.
+        """
+        from databricks.sdk.service.workspace import ObjectType
+
+        type_map = {
+            ObjectType.DIRECTORY: "directories",
+            ObjectType.NOTEBOOK: "notebooks",
+            ObjectType.FILE: "files",
+            ObjectType.REPO: "repos",
+        }
+
+        deep = self._config.deep_scan
+
+        if not deep:
+            # Shallow: top-level directories only
+            try:
+                for obj in self._ws.workspace.list("/", recursive=False):
+                    if obj.object_id and obj.object_type == ObjectType.DIRECTORY:
+                        tasks["directories"].append(str(obj.object_id))
+            except Exception as e:
+                logger.debug("Cannot list workspace root: %s", e)
+            return
+
+        # Deep scan: walk the full workspace tree
+        logger.info("Deep-scanning workspace objects (this may take a while)...")
+        count = 0
+
+        def _walk(path: str) -> None:
+            nonlocal count
+            try:
+                for obj in self._ws.workspace.list(path, recursive=False):
+                    if not obj.object_id:
+                        continue
+                    perm_type = type_map.get(obj.object_type)
+                    if perm_type:
+                        tasks[perm_type].append(str(obj.object_id))
+                        count += 1
+                        if count % 500 == 0:
+                            logger.info("  ...scanned %d workspace objects so far", count)
+                    # Recurse into directories and repos
+                    if obj.object_type in (ObjectType.DIRECTORY, ObjectType.REPO) and obj.path:
+                        _walk(obj.path)
+            except Exception as e:
+                logger.debug("Cannot list workspace path '%s': %s", path, e)
+
+        _walk("/")
+        logger.info("Deep scan found %d workspace objects", count)
 
     def _crawl_single_object(
         self, object_type: str, object_id: str, group_name: str
@@ -447,7 +500,7 @@ class PermissionManager:
         """Get permissions for a single object and filter for the target group."""
         records = []
         try:
-            perms = self._ws.permissions.get(object_type=object_type, object_id=object_id)
+            perms = self._ws.permissions.get(object_type, object_id)
             if perms.access_control_list:
                 for acl in perms.access_control_list:
                     if acl.group_name == group_name:
